@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EM 演算法 EM Algorithm Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#17121f;color:#ede9fe;line-height:1.55}
+header{padding:28px 18px 10px;max-width:1120px;margin:auto}h1{margin:0;font-size:clamp(26px,5vw,42px)}h1 span{color:#c084fc}.sub{color:#a78bca}
+main{max-width:1120px;margin:auto;padding:14px 18px 40px;display:grid;gap:16px}
+.card{background:#241a33;border:1px solid #4c3575;border-radius:16px;padding:18px;box-shadow:0 10px 30px rgba(0,0,0,.3)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+label{font-size:14px;color:#ddd6fe;display:block}input,select{width:100%;margin-top:5px;padding:9px;border-radius:9px;border:1px solid #6d4fa1;background:#17121f;color:#fff}
+button{background:#9333ea;color:#fff;border:0;border-radius:10px;padding:11px 16px;font-weight:700;cursor:pointer;margin:4px 6px 4px 0}button:hover{background:#7e22ce}button.alt{background:#3b2a57;border:1px solid #6d4fa1}
+canvas{width:100%;height:auto;background:#120c1c;border-radius:12px;border:1px solid #4c3575}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:8px;border-bottom:1px solid #4c3575;text-align:right}th:first-child,td:first-child{text-align:left}
+.stat{font-size:24px;font-weight:800;color:#d8b4fe}.muted{color:#a78bca;font-size:14px}
+footer{max-width:1120px;margin:auto;padding:0 18px 36px;color:#a78bca;font-size:13px}
+@media(max-width:640px){th,td{padding:6px 4px;font-size:12px}}
+</style></head><body>
+<header><h1>EM 演算法 <span>EM Algorithm Lab</span></h1>
+<p class="sub">一維高斯混合模型（GMM）的期望最大化：E 步算責任度（後驗），M 步做加權估計；觀察對數概似保證單調不減。教學模型，資料為模擬範例。</p></header>
+<main>
+<section class="card"><h2>模擬與初始化設定</h2><div class="grid">
+<label>樣本數 n<input id="n" type="number" min="60" max="3000" step="20" value="600"></label>
+<label>真實成分數 K<select id="trueK"><option value="2">2</option><option value="3" selected>3</option></select></label>
+<label>成分分離程度<input id="sep" type="number" min="1.2" max="5" step="0.2" value="2.8"></label>
+<label>缺失比例（0–0.6）<input id="missing" type="number" min="0" max="0.6" step="0.05" value="0.15"></label>
+<label>配適成分數 K<select id="fitK"><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option></select></label>
+<label>隨機種子<input id="seed" type="number" value="7"></label>
+</div>
+<p><button id="regen">重新生成資料</button><button id="step" class="alt">執行一步 EM</button><button id="runAll">跑到收斂</button><button id="play" class="alt">▶ 動畫播放</button></p>
+<p class="muted">缺失處理（教學模型）：缺失值的責任度只由混合權重 π 決定（無 x 資訊），M 步的 μ、σ² 只用已觀察資料加權，π 則用全部樣本；概似只計已觀察資料。這示範 EM 如何自然整合缺失資料，而非直接刪列。</p></section>
+
+<section class="card"><h2>資料直方圖與配適密度</h2><canvas id="chart" width="1000" height="500"></canvas>
+<p class="muted">底部色帶：每個已觀察樣本依最大責任度成分著色（示意）；灰色刻度為缺失樣本（無位置資訊，僅計數）。</p>
+<div class="grid" id="summary"></div></section>
+
+<section class="card"><h2>參數：估計 vs 真實</h2>
+<div style="overflow:auto"><table><thead><tr><th>成分</th><th>π 估計</th><th>μ 估計</th><th>σ 估計</th><th>μ 真實（最近）</th><th>有效樣本數 Nₖ</th></tr></thead><tbody id="paramBody"></tbody></table></div>
+<h3>對數概似軌跡（應單調不減）</h3><canvas id="llchart" width="1000" height="260"></canvas>
+<p id="llMeta" class="muted"></p></section>
+
+<section class="card"><h2>方法筆記</h2>
+<p>E 步：責任度 γ<sub>ik</sub> = π<sub>k</sub>·N(x<sub>i</sub>|μ<sub>k</sub>,σ<sub>k</sub>²) / Σ<sub>j</sub> π<sub>j</sub>·N(x<sub>i</sub>|μ<sub>j</sub>,σ<sub>j</sub>²)，即「已知 x 時屬於成分 k 的後驗機率」。M 步：N<sub>k</sub>=Σγ<sub>ik</sub>，π<sub>k</sub>=N<sub>k</sub>/n，μ<sub>k</sub>=Σγ<sub>ik</sub>x<sub>i</sub>/N<sub>k</sub>，σ<sub>k</sub>²=Σγ<sub>ik</sub>(x<sub>i</sub>−μ<sub>k</sub>)²/N<sub>k</sub>。難點在兩步耦合：責任度依賴目前參數，參數又由責任度加權決定，EM 保證每步不降低觀察概似，但只保證收斂到局部最佳——初始化（此處用分位數）與 K 的選擇（可用 BIC 比較）都很重要。σ² 設下限避免單點成分塌陷（概似無界）。</p></section>
+</main>
+<footer>免責聲明：本網站為非營利教育用途，內容為演算法教學模型與模擬範例，不構成任何專業建議。資料皆於瀏覽器本機即時生成，不上傳、不蒐集個人資料。</footer>
+<script>
+"use strict";
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function randn(rng){var u=0,v=0;while(!u)u=rng();while(!v)v=rng();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)}
+function gaussPdf(x,mu,sd){var z=(x-mu)/sd;return Math.exp(-0.5*z*z)/(sd*Math.sqrt(2*Math.PI))}
+
+function generateData(opts){
+  opts=opts||{};var n=opts.n||600,trueK=opts.trueK||3,sep=opts.sep||2.8,missing=opts.missing||0;
+  var rng=mulberry32(opts.seed==null?7:opts.seed);
+  var mus=trueK===2?[-sep/2,sep/2]:[-sep,0,sep];
+  var sds=trueK===2?[0.9,1.2]:[0.8,1.1,0.9];
+  var pis=trueK===2?[0.45,0.55]:[0.3,0.45,0.25];
+  var data=[];
+  for(var i=0;i<n;i++){
+    var u=rng(),k=0,acc=0;while(k<trueK-1&&u>acc+pis[k]){acc+=pis[k];k++}
+    var x=mus[k]+sds[k]*randn(rng);
+    var isMissing=rng()<missing;
+    data.push({x:isMissing?null:x,label:k,missing:isMissing});
+  }
+  return{data:data,trueParams:{pi:pis,mu:mus,sd:sds}};
+}
+function observed(data){return data.filter(function(d){return d.x!=null}).map(function(d){return d.x})}
+
+function initParams(data,K){
+  var xs=observed(data).slice().sort(function(a,b){return a-b});
+  var mean=xs.reduce(function(a,b){return a+b},0)/xs.length;
+  var sd=Math.sqrt(xs.reduce(function(a,b){return a+(b-mean)*(b-mean)},0)/xs.length)||1;
+  var mu=[];for(var k=0;k<K;k++)mu.push(xs[Math.min(xs.length-1,Math.floor((k+0.5)/K*xs.length))]);
+  return{pi:new Array(K).fill(1/K),mu:mu,sd:new Array(K).fill(Math.max(sd,0.3))};
+}
+/* E step: responsibilities; missing x -> responsibility = pi */
+function eStep(data,params){
+  var K=params.pi.length;
+  return data.map(function(d){
+    if(d.x==null)return params.pi.slice();
+    var w=params.pi.map(function(pi,k){return pi*gaussPdf(d.x,params.mu[k],params.sd[k])});
+    var s=w.reduce(function(a,b){return a+b},0);
+    if(s<=0)return new Array(K).fill(1/K);
+    return w.map(function(v){return v/s});
+  });
+}
+function logLik(data,params){
+  var ll=0;
+  data.forEach(function(d){if(d.x==null)return;
+    var s=0;for(var k=0;k<params.pi.length;k++)s+=params.pi[k]*gaussPdf(d.x,params.mu[k],params.sd[k]);
+    ll+=Math.log(Math.max(s,1e-300));});
+  return ll;
+}
+/* one full EM iteration; returns new params + responsibilities used */
+function emStep(data,params){
+  var K=params.pi.length,resp=eStep(data,params),n=data.length;
+  var pi=new Array(K).fill(0),mu=new Array(K).fill(0),sd=new Array(K).fill(1),Nk=new Array(K).fill(0);
+  for(var k=0;k<K;k++){
+    var sw=0,sx=0;
+    data.forEach(function(d,i){Nk[k]+=resp[i][k];if(d.x!=null){sw+=resp[i][k];sx+=resp[i][k]*d.x}});
+    pi[k]=Nk[k]/n;
+    mu[k]=sw>1e-9?sx/sw:params.mu[k];
+    var sv=0;data.forEach(function(d,i){if(d.x!=null)sv+=resp[i][k]*(d.x-mu[k])*(d.x-mu[k])});
+    var variance=sw>1e-9?sv/sw:params.sd[k]*params.sd[k];
+    sd[k]=Math.sqrt(Math.max(variance,0.02)); /* variance floor */
+  }
+  return{params:{pi:pi,mu:mu,sd:sd},resp:resp,Nk:Nk};
+}
+function fitEM(data,K,opts){
+  opts=opts||{};var maxIter=opts.maxIter||300,tol=opts.tol||1e-8;
+  var params=opts.init||initParams(data,K);
+  var history=[logLik(data,params)],resp=eStep(data,params),Nk=null,iter=0;
+  for(iter=0;iter<maxIter;iter++){
+    var out=emStep(data,params);params=out.params;resp=out.resp;Nk=out.Nk;
+    var ll=logLik(data,params);history.push(ll);
+    if(Math.abs(ll-history[history.length-2])<tol*(1+Math.abs(ll))){iter++;break}
+  }
+  resp=eStep(data,params);
+  var nObs=observed(data).length,nParam=K-1+2*K;
+  return{params:params,resp:resp,history:history,iterations:iter,logLik:history[history.length-1],
+    bic:-2*history[history.length-1]+nParam*Math.log(Math.max(nObs,2)),Nk:Nk};
+}
+
+var COLORS=["#c084fc","#38bdf8","#fbbf24","#34d399"];
+var state={data:null,trueParams:null,params:null,history:[],resp:null,iter:0,playing:null};
+function fmt(v,d){return v==null||!isFinite(v)?"—":Number(v).toFixed(d==null?3:d)}
+
+function regen(){
+  var gen=generateData({n:+document.getElementById("n").value,trueK:+document.getElementById("trueK").value,
+    sep:+document.getElementById("sep").value,missing:+document.getElementById("missing").value,seed:+document.getElementById("seed").value});
+  state.data=gen.data;state.trueParams=gen.trueParams;
+  resetFit();return state;
+}
+function resetFit(){
+  stopPlay();
+  var K=+document.getElementById("fitK").value;
+  state.params=initParams(state.data,K);state.iter=0;
+  state.history=[logLik(state.data,state.params)];state.resp=eStep(state.data,state.params);
+  render();
+}
+function stepOnce(){
+  var out=emStep(state.data,state.params);state.params=out.params;state.resp=eStep(state.data,state.params);
+  state.iter++;state.history.push(logLik(state.data,state.params));render();return state;
+}
+function runAll(){
+  stopPlay();var K=+document.getElementById("fitK").value;
+  var fit=fitEM(state.data,K,{init:state.params});
+  state.params=fit.params;state.resp=fit.resp;state.iter+=fit.iterations;
+  state.history=state.history.concat(fit.history.slice(1));render();return fit;
+}
+function stopPlay(){if(state.playing){clearInterval(state.playing);state.playing=null;var b=document.getElementById("play");if(b)b.textContent="▶ 動畫播放"}}
+function togglePlay(){
+  if(state.playing){stopPlay();return}
+  document.getElementById("play").textContent="⏸ 暫停";
+  state.playing=setInterval(function(){
+    var prev=state.history[state.history.length-1];stepOnce();
+    var cur=state.history[state.history.length-1];
+    if(Math.abs(cur-prev)<1e-7*(1+Math.abs(cur))||state.iter>300)stopPlay();
+  },220);
+}
+function render(){
+  if(!state.data)return;
+  drawChart();drawLL();
+  var xs=observed(state.data),nMiss=state.data.length-xs.length;
+  var ll=state.history[state.history.length-1];
+  var K=state.params.pi.length,nParam=K-1+2*K;
+  var bic=-2*ll+nParam*Math.log(Math.max(xs.length,2));
+  var mono=true;for(var i=1;i<state.history.length;i++)if(state.history[i]<state.history[i-1]-1e-9)mono=false;
+  document.getElementById("summary").innerHTML=
+    [["EM 迭代",state.iter],["對數概似",fmt(ll,2)],["BIC",fmt(bic,1)],
+     ["缺失 / n",nMiss+" / "+state.data.length],["概似單調不減",mono?"✓ 是":"✗ 否"]]
+    .map(function(s){return '<div><div class="stat">'+s[1]+'</div><div class="muted">'+s[0]+'</div></div>'}).join("");
+  var order=state.params.mu.map(function(m,k){return k}).sort(function(a,b){return state.params.mu[a]-state.params.mu[b]});
+  document.getElementById("paramBody").innerHTML=order.map(function(k){
+    var Nk=state.resp.reduce(function(a,r){return a+r[k]},0);
+    var nearest=state.trueParams.mu.reduce(function(best,m){return Math.abs(m-state.params.mu[k])<Math.abs(best-state.params.mu[k])?m:best},state.trueParams.mu[0]);
+    return '<tr><td><span style="color:'+COLORS[k%4]+'">●</span> 成分 '+(k+1)+"</td><td>"+fmt(state.params.pi[k])+"</td><td>"+fmt(state.params.mu[k])+"</td><td>"+fmt(state.params.sd[k])+"</td><td>"+fmt(nearest,2)+"</td><td>"+fmt(Nk,1)+"</td></tr>"}).join("");
+  document.getElementById("llMeta").textContent="共 "+state.history.length+" 個概似值；EM 理論保證每步不下降（數值誤差容許 1e-9）。改變配適 K 後按「重新生成資料」或切換 K 重新初始化，比較 BIC（越小越好）。";
+}
+function drawChart(){
+  var cv=document.getElementById("chart");if(!cv||!cv.getContext)return;var ctx=cv.getContext("2d");if(!ctx)return;
+  var W=cv.width,H=cv.height,pad=48;ctx.clearRect(0,0,W,H);
+  var xs=observed(state.data);if(!xs.length)return;
+  var lo=Math.min.apply(null,xs),hi=Math.max.apply(null,xs),span=(hi-lo)||1;lo-=span*0.08;hi+=span*0.08;
+  var bins=42,bw=(hi-lo)/bins,counts=new Array(bins).fill(0);
+  xs.forEach(function(x){var b=Math.min(bins-1,Math.max(0,Math.floor((x-lo)/bw)));counts[b]++});
+  var maxDens=0;for(var x=lo;x<=hi;x+=(hi-lo)/200){var d=0;state.params.pi.forEach(function(pi,k){d+=pi*gaussPdf(x,state.params.mu[k],state.params.sd[k])});maxDens=Math.max(maxDens,d)}
+  var maxCount=Math.max.apply(null,counts);
+  var yMax=Math.max(maxCount/(xs.length*bw),maxDens)*1.15;
+  function X(v){return pad+(W-pad-14)*(v-lo)/(hi-lo)}
+  function Y(d){return 16+(H-110)*(1-d/yMax)}
+  ctx.fillStyle="rgba(192,132,252,.35)";ctx.strokeStyle="#6d4fa1";
+  counts.forEach(function(c,b){var dens=c/(xs.length*bw);var x0=X(lo+b*bw),x1=X(lo+(b+1)*bw);
+    ctx.fillRect(x0,Y(dens),Math.max(1,x1-x0-1),Y(0)-Y(dens));});
+  /* component densities + total */
+  state.params.pi.forEach(function(pi,k){ctx.beginPath();
+    for(var px=0;px<=200;px++){var v=lo+(hi-lo)*px/200;var y=Y(pi*gaussPdf(v,state.params.mu[k],state.params.sd[k]));
+      if(px===0)ctx.moveTo(X(v),y);else ctx.lineTo(X(v),y)}
+    ctx.strokeStyle=COLORS[k%4];ctx.lineWidth=2;ctx.stroke();});
+  ctx.beginPath();for(var px=0;px<=200;px++){var v=lo+(hi-lo)*px/200,d=0;
+    state.params.pi.forEach(function(pi,k){d+=pi*gaussPdf(v,state.params.mu[k],state.params.sd[k])});
+    if(px===0)ctx.moveTo(X(v),Y(d));else ctx.lineTo(X(v),Y(d))}
+  ctx.strokeStyle="#fff";ctx.lineWidth=3;ctx.stroke();ctx.lineWidth=1;
+  /* responsibility strip */
+  var stripY=H-64;
+  state.data.forEach(function(d,i){if(d.x==null)return;var r=state.resp[i],best=0;
+    r.forEach(function(v,k){if(v>r[best])best=k});
+    ctx.fillStyle=COLORS[best%4];ctx.fillRect(X(d.x),stripY+((i*37)%18),2,8);});
+  ctx.fillStyle="#a78bca";ctx.font="13px system-ui";
+  ctx.fillText(fmt(lo,1),pad,H-14);ctx.fillText(fmt(hi,1),W-52,H-14);
+  ctx.fillText("x（白線＝混合密度，彩線＝各成分 πₖ·N(μₖ,σₖ²)）",pad,14+2);
+  var nMiss=state.data.length-xs.length;
+  ctx.fillText("缺失 "+nMiss+" 筆（無位置）",W-170,stripY-6);
+}
+function drawLL(){
+  var cv=document.getElementById("llchart");if(!cv||!cv.getContext)return;var ctx=cv.getContext("2d");if(!ctx)return;
+  var W=cv.width,H=cv.height,pad=64;ctx.clearRect(0,0,W,H);
+  var h=state.history;if(h.length<2){ctx.fillStyle="#a78bca";ctx.font="14px system-ui";ctx.fillText("按「執行一步 EM」開始",pad,H/2);return}
+  var lo=Math.min.apply(null,h),hi=Math.max.apply(null,h),span=(hi-lo)||1;
+  ctx.beginPath();h.forEach(function(v,i){var x=pad+(W-pad-16)*i/(h.length-1),y=14+(H-52)*(1-(v-lo)/span);
+    if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y)});
+  ctx.strokeStyle="#c084fc";ctx.lineWidth=2.5;ctx.stroke();ctx.lineWidth=1;
+  ctx.fillStyle="#a78bca";ctx.font="13px system-ui";
+  ctx.fillText(fmt(hi,1),6,22);ctx.fillText(fmt(lo,1),6,H-30);ctx.fillText("迭代 →",W-70,H-8);
+}
+document.getElementById("regen").addEventListener("click",regen);
+document.getElementById("step").addEventListener("click",function(){stopPlay();stepOnce()});
+document.getElementById("runAll").addEventListener("click",runAll);
+document.getElementById("play").addEventListener("click",togglePlay);
+document.getElementById("fitK").addEventListener("change",resetFit);
+regen();
+window.__app={gaussPdf:gaussPdf,generateData:generateData,eStep:eStep,emStep:emStep,fitEM:fitEM,logLik:logLik,initParams:initParams,regen:regen,stepOnce:stepOnce,runAll:runAll,get state(){return state}};
+</script></body></html>
